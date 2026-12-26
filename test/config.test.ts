@@ -3,6 +3,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  parseBooleanInput,
+  parseFailOn,
+  parseFailOnCycles,
+  parseIgnorePatterns,
   parseRulesSource,
   readRulesFile,
   resolveRulesPath,
@@ -45,6 +49,73 @@ describe('parseRulesSource', () => {
 
   it('rejects unsupported values', () => {
     expect(() => parseRulesSource('merge-base')).toThrow(/rules-source/i);
+  });
+});
+
+describe('parseFailOn', () => {
+  it('accepts all, new, and none case-insensitively', () => {
+    expect(parseFailOn('all')).toBe('all');
+    expect(parseFailOn(' NEW ')).toBe('new');
+    expect(parseFailOn('None')).toBe('none');
+  });
+
+  it('rejects unsupported values with the input name', () => {
+    expect(() => parseFailOn('sometimes')).toThrow(/fail-on/i);
+  });
+});
+
+describe('parseFailOnCycles', () => {
+  it('accepts none, new, and all case-insensitively', () => {
+    expect(parseFailOnCycles('none')).toBe('none');
+    expect(parseFailOnCycles(' NEW ')).toBe('new');
+    expect(parseFailOnCycles('All')).toBe('all');
+  });
+
+  it('rejects unsupported values with the input name', () => {
+    expect(() => parseFailOnCycles('sometimes')).toThrow(/fail-on-cycles/i);
+  });
+});
+
+describe('parseBooleanInput', () => {
+  it('parses true and false case-insensitively', () => {
+    expect(parseBooleanInput('true', 'ratchet')).toBe(true);
+    expect(parseBooleanInput(' FALSE ', 'ratchet')).toBe(false);
+  });
+
+  it('rejects unsupported values with the input name', () => {
+    expect(() => parseBooleanInput('yes', 'detect-cycles')).toThrow(/detect-cycles/i);
+  });
+});
+
+describe('parseIgnorePatterns', () => {
+  it('splits on commas and newlines, normalizes paths, and removes empty entries', () => {
+    expect(parseIgnorePatterns(' ./src/** ,\n\\lib\\**/*\r\n\n /test/** , , ./src/** ')).toEqual([
+      'src/**',
+      'lib/**/*',
+      'test/**',
+    ]);
+  });
+
+  it('keeps brace globs intact when splitting on commas', () => {
+    expect(
+      parseIgnorePatterns('**/*.{stories,spec}.ts, src/**/*.{ts,tsx}\n**/*.{test,spec}.{ts,tsx}'),
+    ).toEqual([
+      '**/*.{stories,spec}.ts',
+      'src/**/*.{ts,tsx}',
+      '**/*.{test,spec}.{ts,tsx}',
+    ]);
+  });
+
+  it('returns an empty list for blank input', () => {
+    expect(parseIgnorePatterns('')).toEqual([]);
+    expect(parseIgnorePatterns(' , \n , ')).toEqual([]);
+  });
+
+  it('deduplicates patterns while preserving order', () => {
+    expect(parseIgnorePatterns('src/**, ./src/**, /lib/**, src/**')).toEqual([
+      'src/**',
+      'lib/**',
+    ]);
   });
 });
 

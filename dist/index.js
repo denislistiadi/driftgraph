@@ -257770,6 +257770,10 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.parseRulesSource = parseRulesSource;
+exports.parseFailOn = parseFailOn;
+exports.parseFailOnCycles = parseFailOnCycles;
+exports.parseBooleanInput = parseBooleanInput;
+exports.parseIgnorePatterns = parseIgnorePatterns;
 exports.resolveRulesPath = resolveRulesPath;
 exports.readRulesFile = readRulesFile;
 const fs = __importStar(__nccwpck_require__(9896));
@@ -257783,6 +257787,77 @@ function parseRulesSource(value) {
         throw new Error(`Invalid rules-source "${value}". Expected "base" or "head".`);
     }
     return normalized;
+}
+function parseFailOn(value) {
+    const normalized = value.trim().toLowerCase();
+    if (normalized !== 'all' && normalized !== 'new' && normalized !== 'none') {
+        throw new Error(`Invalid fail-on "${value}". Expected "all", "new", or "none".`);
+    }
+    return normalized;
+}
+function parseFailOnCycles(value) {
+    const normalized = value.trim().toLowerCase();
+    if (normalized !== 'none' && normalized !== 'new' && normalized !== 'all') {
+        throw new Error(`Invalid fail-on-cycles "${value}". Expected "none", "new", or "all".`);
+    }
+    return normalized;
+}
+function parseBooleanInput(value, name) {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true') {
+        return true;
+    }
+    if (normalized === 'false') {
+        return false;
+    }
+    throw new Error(`Invalid ${name} "${value}". Expected "true" or "false".`);
+}
+function splitOnCommasOutsideBraces(line) {
+    const parts = [];
+    let current = '';
+    let braceDepth = 0;
+    for (const char of line) {
+        if (char === '{') {
+            braceDepth += 1;
+            current += char;
+        }
+        else if (char === '}') {
+            if (braceDepth > 0) {
+                braceDepth -= 1;
+            }
+            current += char;
+        }
+        else if (char === ',' && braceDepth === 0) {
+            parts.push(current);
+            current = '';
+        }
+        else {
+            current += char;
+        }
+    }
+    parts.push(current);
+    return parts;
+}
+function parseIgnorePatterns(value) {
+    const patterns = [];
+    const seen = new Set();
+    for (const line of value.split(/\r?\n/)) {
+        for (const part of splitOnCommasOutsideBraces(line)) {
+            const trimmed = part.trim();
+            if (trimmed.length === 0) {
+                continue;
+            }
+            const normalized = trimmed
+                .replace(/\\/g, '/')
+                .replace(/^(?:\.\/|\/)+/, '');
+            if (normalized.length === 0 || seen.has(normalized)) {
+                continue;
+            }
+            seen.add(normalized);
+            patterns.push(normalized);
+        }
+    }
+    return patterns;
 }
 function resolveInside(rootDir, filePath) {
     const normalizedInput = filePath.replace(/\\/g, '/');
@@ -257867,9 +257942,73 @@ function readRulesFile(filePath) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.diffViolations = diffViolations;
 exports.diffGraphs = diffGraphs;
 function edgeToString(edge) {
     return `${edge.source}::${edge.target}`;
+}
+function violationKey(violation) {
+    return `${violation.ruleName}::${violation.edge.source}::${violation.edge.target}`;
+}
+function compareStrings(a, b) {
+    if (a < b) {
+        return -1;
+    }
+    if (a > b) {
+        return 1;
+    }
+    return 0;
+}
+function compareViolations(a, b) {
+    return (compareStrings(a.edge.source, b.edge.source) ||
+        compareStrings(a.edge.target, b.edge.target) ||
+        compareStrings(a.ruleName, b.ruleName));
+}
+/**
+ * Classifies head violations as new or existing relative to base violations,
+ * and reports base violations that no longer exist in head.
+ */
+function diffViolations(baseViolations, headViolations) {
+    const baseByKey = new Map();
+    for (const violation of baseViolations) {
+        const key = violationKey(violation);
+        if (!baseByKey.has(key)) {
+            baseByKey.set(key, violation);
+        }
+    }
+    const headKeys = new Set();
+    const newViolations = [];
+    const existingViolations = [];
+    const allHeadViolations = [];
+    for (const violation of headViolations) {
+        const key = violationKey(violation);
+        headKeys.add(key);
+        const lifecycle = baseByKey.has(key) ? 'existing' : 'new';
+        const classified = { ...violation, lifecycle };
+        allHeadViolations.push(classified);
+        if (lifecycle === 'new') {
+            newViolations.push(classified);
+        }
+        else {
+            existingViolations.push(classified);
+        }
+    }
+    const resolvedViolations = [];
+    for (const [key, violation] of baseByKey) {
+        if (!headKeys.has(key)) {
+            resolvedViolations.push(violation);
+        }
+    }
+    newViolations.sort(compareViolations);
+    existingViolations.sort(compareViolations);
+    resolvedViolations.sort(compareViolations);
+    allHeadViolations.sort(compareViolations);
+    return {
+        newViolations,
+        existingViolations,
+        resolvedViolations,
+        allHeadViolations,
+    };
 }
 /**
  * Compares the base graph and the head graph to produce a diffed graph.
@@ -257899,18 +258038,40 @@ function diffGraphs(base, head, violations = []) {
     const violationsMap = new Map();
     for (const violation of violations) {
         const edgeStr = edgeToString(violation.edge);
-        if (!violationsMap.has(edgeStr)) {
-            violationsMap.set(edgeStr, []);
+        let info = violationsMap.get(edgeStr);
+        if (!info) {
+            info = { ruleNames: [], hasNew: false, allExisting: true };
+            violationsMap.set(edgeStr, info);
         }
-        violationsMap.get(edgeStr).push(violation.ruleName);
+        info.ruleNames.push(violation.ruleName);
+        const lifecycle = 'lifecycle' in violation ? violation.lifecycle : undefined;
+        if (lifecycle === 'new') {
+            info.hasNew = true;
+        }
+        if (lifecycle !== 'existing') {
+            info.allExisting = false;
+        }
     }
     for (const headEdge of head.edges) {
         const edgeStr = edgeToString(headEdge);
-        const ruleNames = violationsMap.get(edgeStr);
+        const violationInfo = violationsMap.get(edgeStr);
+        const violationLifecycle = violationInfo
+            ? violationInfo.hasNew
+                ? 'new'
+                : violationInfo.allExisting
+                    ? 'existing'
+                    : undefined
+            : undefined;
         diffEdges.push({
             ...headEdge,
             status: baseEdgeSet.has(edgeStr) ? 'unchanged' : 'added',
-            ...(ruleNames ? { isViolation: true, violatedRules: ruleNames } : {})
+            ...(violationInfo
+                ? {
+                    isViolation: true,
+                    violatedRules: violationInfo.ruleNames,
+                    ...(violationLifecycle ? { violationLifecycle } : {}),
+                }
+                : {}),
         });
     }
     for (const baseEdge of base.edges) {

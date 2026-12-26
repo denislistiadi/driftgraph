@@ -4,6 +4,8 @@ import * as yaml from 'yaml';
 import { ArchitectureRule, validateRules } from './rules';
 
 export type RulesSource = 'base' | 'head';
+export type FailOnMode = 'all' | 'new' | 'none';
+export type FailOnCyclesMode = 'none' | 'new' | 'all';
 
 const MAX_RULES_FILE_BYTES = 1024 * 1024;
 
@@ -27,6 +29,85 @@ export function parseRulesSource(value: string): RulesSource {
     throw new Error(`Invalid rules-source "${value}". Expected "base" or "head".`);
   }
   return normalized;
+}
+
+export function parseFailOn(value: string): FailOnMode {
+  const normalized = value.trim().toLowerCase();
+  if (normalized !== 'all' && normalized !== 'new' && normalized !== 'none') {
+    throw new Error(`Invalid fail-on "${value}". Expected "all", "new", or "none".`);
+  }
+  return normalized;
+}
+
+export function parseFailOnCycles(value: string): FailOnCyclesMode {
+  const normalized = value.trim().toLowerCase();
+  if (normalized !== 'none' && normalized !== 'new' && normalized !== 'all') {
+    throw new Error(`Invalid fail-on-cycles "${value}". Expected "none", "new", or "all".`);
+  }
+  return normalized;
+}
+
+export function parseBooleanInput(value: string, name: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'true') {
+    return true;
+  }
+  if (normalized === 'false') {
+    return false;
+  }
+  throw new Error(`Invalid ${name} "${value}". Expected "true" or "false".`);
+}
+
+function splitOnCommasOutsideBraces(line: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let braceDepth = 0;
+
+  for (const char of line) {
+    if (char === '{') {
+      braceDepth += 1;
+      current += char;
+    } else if (char === '}') {
+      if (braceDepth > 0) {
+        braceDepth -= 1;
+      }
+      current += char;
+    } else if (char === ',' && braceDepth === 0) {
+      parts.push(current);
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+
+  parts.push(current);
+  return parts;
+}
+
+export function parseIgnorePatterns(value: string): string[] {
+  const patterns: string[] = [];
+  const seen = new Set<string>();
+
+  for (const line of value.split(/\r?\n/)) {
+    for (const part of splitOnCommasOutsideBraces(line)) {
+      const trimmed = part.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+
+      const normalized = trimmed
+        .replace(/\\/g, '/')
+        .replace(/^(?:\.\/|\/)+/, '');
+      if (normalized.length === 0 || seen.has(normalized)) {
+        continue;
+      }
+
+      seen.add(normalized);
+      patterns.push(normalized);
+    }
+  }
+
+  return patterns;
 }
 
 function resolveInside(rootDir: string, filePath: string): string {
