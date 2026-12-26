@@ -258433,20 +258433,51 @@ function getRelativePath(filePath, rootDir) {
     }
     return toPosix(relativePath);
 }
-function isIgnoredRelativePath(relativePath) {
-    return exports.DEFAULT_IGNORES.some(pattern => (0, minimatch_1.minimatch)(relativePath, pattern, { dot: true }));
+function normalizeIgnorePatterns(patterns) {
+    return patterns
+        .map(pattern => pattern.trim().replace(/\\/g, '/').replace(/^(?:\.\/|\/)+/, ''))
+        .filter(pattern => pattern.length > 0);
 }
-function isPathIncluded(filePath, rootDir) {
+function isIgnoredRelativePath(relativePath, ignorePatterns) {
+    return ignorePatterns.some(pattern => (0, minimatch_1.minimatch)(relativePath, pattern, { dot: true }));
+}
+function isPathIncluded(filePath, rootDir, ignorePatterns) {
     const relativePath = getRelativePath(filePath, rootDir);
-    return relativePath !== undefined && !isIgnoredRelativePath(relativePath);
+    return relativePath !== undefined && !isIgnoredRelativePath(relativePath, ignorePatterns);
+}
+function isEarlierLocation(candidate, current) {
+    return candidate.line < current.line ||
+        (candidate.line === current.line && candidate.column < current.column);
+}
+function isImportTypeOnly(importDecl) {
+    if (importDecl.isTypeOnly()) {
+        return true;
+    }
+    if (importDecl.getDefaultImport() || importDecl.getNamespaceImport()) {
+        return false;
+    }
+    const namedImports = importDecl.getNamedImports();
+    return namedImports.length > 0 && namedImports.every(specifier => specifier.isTypeOnly());
+}
+function isExportTypeOnly(exportDecl) {
+    if (exportDecl.isTypeOnly()) {
+        return true;
+    }
+    const namedExports = exportDecl.getNamedExports();
+    return namedExports.length > 0 && namedExports.every(specifier => specifier.isTypeOnly());
 }
 /**
  * Scans a directory and builds a dependency graph of the TypeScript/JavaScript files.
  * @param targetDir The directory to scan (e.g., the checked out branch)
  * @param tsconfigPath Optional path to a tsconfig.json file for path alias resolution
+ * @param options Optional scan settings, including additional ignore patterns
  */
-function scanArchitecture(targetDir, tsconfigPath) {
+function scanArchitecture(targetDir, tsconfigPath, options) {
     const targetRoot = path.resolve(targetDir);
+    const ignorePatterns = [
+        ...exports.DEFAULT_IGNORES,
+        ...normalizeIgnorePatterns(options?.ignore ?? []),
+    ];
     const project = new ts_morph_1.Project({
         compilerOptions: {
             allowJs: true,
@@ -258461,42 +258492,59 @@ function scanArchitecture(targetDir, tsconfigPath) {
         absolute: true,
         dot: false,
         followSymbolicLinks: false,
-        ignore: exports.DEFAULT_IGNORES,
+        ignore: ignorePatterns,
     });
     for (const filePath of files) {
         const absolutePath = path.resolve(filePath);
-        if (isPathIncluded(absolutePath, targetRoot)) {
+        if (isPathIncluded(absolutePath, targetRoot, ignorePatterns)) {
             project.addSourceFileAtPath(absolutePath);
         }
     }
     const nodes = new Map();
     const edges = [];
-    const edgeKeys = new Set();
+    const edgesByKey = new Map();
     const addNode = (id) => {
         if (!nodes.has(id)) {
             nodes.set(id, { id });
         }
     };
-    const addEdge = (source, target) => {
+    const addEdge = (source, target, loc, isTypeOnly) => {
         const key = `${source}::${target}`;
-        if (!edgeKeys.has(key)) {
-            edgeKeys.add(key);
-            edges.push({ source, target });
+        const existing = edgesByKey.get(key);
+        if (!existing) {
+            const edge = { source, target, loc, isTypeOnly };
+            edgesByKey.set(key, edge);
+            edges.push(edge);
+            return;
+        }
+        const existingTypeOnly = existing.isTypeOnly ?? false;
+        if (existingTypeOnly && !isTypeOnly) {
+            existing.isTypeOnly = false;
+            existing.loc = loc;
+            return;
+        }
+        if (existingTypeOnly !== isTypeOnly) {
+            return;
+        }
+        if (!existing.loc || isEarlierLocation(loc, existing.loc)) {
+            existing.loc = loc;
         }
     };
     for (const sourceFile of project.getSourceFiles()) {
         const sourceFilePath = sourceFile.getFilePath();
-        if (!isPathIncluded(sourceFilePath, targetRoot)) {
+        if (!isPathIncluded(sourceFilePath, targetRoot, ignorePatterns)) {
             continue;
         }
         const sourceId = normalizePath(sourceFilePath, targetRoot);
         addNode(sourceId);
         for (const importDecl of sourceFile.getImportDeclarations()) {
             const importedSourceFile = importDecl.getModuleSpecifierSourceFile();
-            if (importedSourceFile && isPathIncluded(importedSourceFile.getFilePath(), targetRoot)) {
+            if (importedSourceFile &&
+                isPathIncluded(importedSourceFile.getFilePath(), targetRoot, ignorePatterns)) {
                 const targetId = normalizePath(importedSourceFile.getFilePath(), targetRoot);
+                const { line, column } = sourceFile.getLineAndColumnAtPos(importDecl.getStart());
                 addNode(targetId);
-                addEdge(sourceId, targetId);
+                addEdge(sourceId, targetId, { line, column }, isImportTypeOnly(importDecl));
             }
         }
         for (const exportDecl of sourceFile.getExportDeclarations()) {
@@ -258504,10 +258552,12 @@ function scanArchitecture(targetDir, tsconfigPath) {
                 continue;
             }
             const exportedSourceFile = exportDecl.getModuleSpecifierSourceFile();
-            if (exportedSourceFile && isPathIncluded(exportedSourceFile.getFilePath(), targetRoot)) {
+            if (exportedSourceFile &&
+                isPathIncluded(exportedSourceFile.getFilePath(), targetRoot, ignorePatterns)) {
                 const targetId = normalizePath(exportedSourceFile.getFilePath(), targetRoot);
+                const { line, column } = sourceFile.getLineAndColumnAtPos(exportDecl.getStart());
                 addNode(targetId);
-                addEdge(sourceId, targetId);
+                addEdge(sourceId, targetId, { line, column }, isExportTypeOnly(exportDecl));
             }
         }
     }
