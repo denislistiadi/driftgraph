@@ -71,13 +71,39 @@ By default, rules are read from the **base branch**. This prevents a pull reques
 | `github-token` | Yes | - | Token for reading the PR and posting comments. |
 | `rules-file` | No | `.driftgraph.yml` | Rules file path relative to the repository root. |
 | `rules-source` | No | `base` | Read rules from `base` or `head`. |
+| `fail-on` | No | `all` | When to fail the check for architecture violations: `all`, `new`, or `none`. |
+| `ratchet` | No | `false` | Fail when the total architecture violation count increases compared to the base branch. |
+| `detect-cycles` | No | `true` | Detect and report circular dependencies. |
+| `fail-on-cycles` | No | `none` | When to fail the check for circular dependencies: `none`, `new`, or `all`. |
+| `ignore` | No | `''` | Comma or newline-separated glob patterns to ignore in addition to built-in defaults. |
+
+## Adopting on Existing Codebases
+
+Existing repositories often already contain violations. To adopt Driftgraph without blocking every open pull request, fail only on newly introduced violations and prevent the total violation count from growing:
+
+```yaml
+      - name: Run Driftgraph
+        uses: denislistiadi/driftgraph@v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fail-on: new
+          ratchet: true
+```
+
+- `fail-on: new` fails only when the PR introduces new violations; existing violations are still reported but do not fail the check.
+- `ratchet: true` fails if the total number of violations increases compared to the base branch, ensuring existing debt cannot grow.
+- Use `fail-on: none` to report violations without failing the check on them. Cycle detection is enabled by default, while cycle gating is opt-in through `fail-on-cycles: new` or `fail-on-cycles: all`.
 
 ## Behavior and limitations
 
-- Imports and re-exports between files are analyzed. Dynamic `import()`, `require()`, and monorepo-wide tsconfig references are not yet supported.
-- Generated directories are ignored by default: `node_modules`, `dist`, `build`, `out`, `coverage`, `.next`, `.turbo`, `vendor`, and `.git`.
+- Imports and re-exports between files are analyzed, including type-only imports. Dynamic `import()`, `require()`, and monorepo-wide tsconfig references are not yet supported.
+- Violations are classified as **new**, **existing**, or **resolved** by rule and source/target pair, so unrelated line shifts do not turn an existing violation into a new one. The PR comment separates new, existing, and resolved violations.
+- Workflow annotations use the exact 1-based line of the relevant `import` or `export ... from` statement when available, falling back to line 1.
+- Circular dependencies are detected deterministically on both the base and head graphs, including self-loops. New and existing cycles are reported in the PR comment; failing on cycles is opt-in with `fail-on-cycles`.
+- Generated directories are ignored by default: `node_modules`, `.git`, `dist`, `build`, `out`, `coverage`, `.next`, `.turbo`, and `vendor`. Additional comma or newline-separated glob patterns can be supplied with the `ignore` input and are merged with the defaults.
+- Mermaid diagrams use collision-free hashed node IDs, escaped labels, and violation styling. When a diagram is truncated, violating edges and their nodes are prioritized so critical issues are not hidden.
 - If the base snapshot cannot be prepared, the check fails instead of rendering a misleading diagram.
-- On pull requests from forks, the default `GITHUB_TOKEN` is read-only. Driftgraph cannot post a comment, but it still emits architecture violations as workflow annotations and fails the check when rules are violated.
+- On pull requests from forks, the default `GITHUB_TOKEN` is read-only. Driftgraph cannot post a comment, but it still emits architecture violations as workflow annotations and fails the check according to the configured gate.
 - Full monorepo/workspace support and a local CLI are planned for later releases.
 - Self-hosted runners must support Node.js 24 actions (Actions runner `v2.327.1` or newer).
 

@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.1.0
+
+### Added
+
+- Diff-aware violation classification into new, existing, and resolved violations, with line-shift-tolerant matching by rule and source/target pair.
+- `fail-on` input (`all`, `new`, or `none`, default `all`) to control which violations fail the check.
+- `ratchet` input (default `false`) to fail when the total architecture violation count increases compared to the base branch.
+- Deterministic circular dependency detection on both base and head graphs, including self-loops, with `detect-cycles` (default `true`) and `fail-on-cycles` (`none`, `new`, or `all`, default `none`) inputs.
+- Custom `ignore` input for comma or newline-separated glob patterns merged with the built-in ignore list.
+- PR comment summary table for new, existing, and resolved violations and new cycles, plus collapsible sections for existing violations and existing cycles.
+- Source location (`line`, `column`) and type-only metadata on dependency edges.
+
+### Changed
+
+- Workflow annotations now point to the exact import or re-export line instead of always using line 1, and prioritize new violations when annotation limits apply.
+- PR comments now list new violations and new circular dependencies directly, with file and line references.
+- Mermaid diagrams now use collision-free hashed node IDs, escaped labels, violation class styling, and priority-based truncation that keeps violating edges and their nodes visible.
+- Type-only and runtime imports between the same files are merged into one edge, preferring runtime metadata and the corresponding source location.
+- Existing v1.0.x defaults are preserved: `fail-on: all`, `ratchet: false`, `detect-cycles: true`, and `fail-on-cycles: none`.
+
+### Fixed
+
+- Existing violations are no longer reported as new when unrelated edits shift their line numbers.
+- File paths and rule names containing special characters no longer collide in Mermaid node IDs or break diagram parsing.
+- Large diagrams no longer hide violating edges behind unchanged context when truncated.
+- Additional custom ignore globs now consistently exclude matching files and edges from both base and head scans.
+
 ## 1.0.3
 
 ### Fixed
