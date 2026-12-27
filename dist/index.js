@@ -257936,6 +257936,251 @@ function readRulesFile(filePath) {
 
 /***/ }),
 
+/***/ 5764:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.detectCycles = detectCycles;
+exports.diffCycles = diffCycles;
+function compareStrings(a, b) {
+    if (a < b) {
+        return -1;
+    }
+    if (a > b) {
+        return 1;
+    }
+    return 0;
+}
+function compareCycles(a, b) {
+    return compareStrings(a.id, b.id);
+}
+function buildAdjacency(graph) {
+    const nodeIds = new Set();
+    for (const node of graph.nodes) {
+        nodeIds.add(node.id);
+    }
+    for (const edge of graph.edges) {
+        nodeIds.add(edge.source);
+        nodeIds.add(edge.target);
+    }
+    const neighborSets = new Map();
+    for (const id of nodeIds) {
+        neighborSets.set(id, new Set());
+    }
+    for (const edge of graph.edges) {
+        const neighbors = neighborSets.get(edge.source);
+        if (neighbors) {
+            neighbors.add(edge.target);
+        }
+    }
+    const adjacency = new Map();
+    for (const id of Array.from(nodeIds).sort(compareStrings)) {
+        const neighbors = neighborSets.get(id);
+        adjacency.set(id, neighbors ? Array.from(neighbors).sort(compareStrings) : []);
+    }
+    return adjacency;
+}
+/**
+ * Iterative Tarjan SCC traversal. Explicit frames avoid recursion depth
+ * limits on large or deeply chained graphs.
+ */
+function findSccs(adjacency) {
+    let nextIndex = 0;
+    const indices = new Map();
+    const lowlinks = new Map();
+    const onStack = new Set();
+    const stack = [];
+    const sccs = [];
+    for (const root of adjacency.keys()) {
+        if (indices.has(root)) {
+            continue;
+        }
+        indices.set(root, nextIndex);
+        lowlinks.set(root, nextIndex);
+        nextIndex += 1;
+        stack.push(root);
+        onStack.add(root);
+        const frames = [
+            { node: root, neighbors: adjacency.get(root) ?? [], nextIndex: 0 },
+        ];
+        while (frames.length > 0) {
+            const frame = frames[frames.length - 1];
+            if (frame.nextIndex < frame.neighbors.length) {
+                const neighbor = frame.neighbors[frame.nextIndex];
+                frame.nextIndex += 1;
+                if (!indices.has(neighbor)) {
+                    const neighborIndex = nextIndex;
+                    indices.set(neighbor, neighborIndex);
+                    lowlinks.set(neighbor, neighborIndex);
+                    nextIndex += 1;
+                    stack.push(neighbor);
+                    onStack.add(neighbor);
+                    frames.push({
+                        node: neighbor,
+                        neighbors: adjacency.get(neighbor) ?? [],
+                        nextIndex: 0,
+                    });
+                }
+                else if (onStack.has(neighbor)) {
+                    const currentLow = lowlinks.get(frame.node);
+                    const neighborIndex = indices.get(neighbor);
+                    if (currentLow !== undefined && neighborIndex !== undefined) {
+                        lowlinks.set(frame.node, Math.min(currentLow, neighborIndex));
+                    }
+                }
+            }
+            else {
+                frames.pop();
+                const nodeIndex = indices.get(frame.node);
+                const nodeLow = lowlinks.get(frame.node);
+                if (nodeIndex === undefined || nodeLow === undefined) {
+                    continue;
+                }
+                if (nodeLow === nodeIndex) {
+                    const component = [];
+                    while (stack.length > 0) {
+                        const member = stack.pop();
+                        if (member === undefined) {
+                            break;
+                        }
+                        onStack.delete(member);
+                        component.push(member);
+                        if (member === frame.node) {
+                            break;
+                        }
+                    }
+                    sccs.push(component);
+                }
+                if (frames.length > 0) {
+                    const parentFrame = frames[frames.length - 1];
+                    const parentLow = lowlinks.get(parentFrame.node);
+                    if (parentLow !== undefined) {
+                        lowlinks.set(parentFrame.node, Math.min(parentLow, nodeLow));
+                    }
+                }
+            }
+        }
+    }
+    return sccs;
+}
+/**
+ * Finds a shortest closed walk from the lexicographically first SCC node back
+ * to itself. For multi-node SCCs, a self-loop on the start node is skipped so
+ * the representative path demonstrates the multi-node cycle.
+ */
+function findRepresentativePath(nodes, adjacency) {
+    const start = nodes[0];
+    if (nodes.length === 1) {
+        return [start, start];
+    }
+    const members = new Set(nodes);
+    const queue = [start];
+    const parents = new Map();
+    parents.set(start, null);
+    let head = 0;
+    while (head < queue.length) {
+        const current = queue[head];
+        head += 1;
+        for (const neighbor of adjacency.get(current) ?? []) {
+            if (!members.has(neighbor)) {
+                continue;
+            }
+            if (neighbor === start) {
+                if (current === start) {
+                    continue;
+                }
+                const path = [];
+                let cursor = current;
+                while (cursor !== null) {
+                    path.push(cursor);
+                    cursor = parents.get(cursor) ?? null;
+                }
+                path.reverse();
+                path.push(start);
+                return path;
+            }
+            if (parents.has(neighbor)) {
+                continue;
+            }
+            parents.set(neighbor, current);
+            queue.push(neighbor);
+        }
+    }
+    return [start, start];
+}
+/**
+ * Detects strongly connected components that form cycles using iterative
+ * Tarjan SCC plus a bounded BFS for a deterministic representative path.
+ */
+function detectCycles(graph) {
+    const adjacency = buildAdjacency(graph);
+    const sccs = findSccs(adjacency);
+    const cycles = [];
+    for (const component of sccs) {
+        const nodes = component.slice().sort(compareStrings);
+        if (nodes.length === 0) {
+            continue;
+        }
+        const hasSelfLoop = nodes.length === 1 && (adjacency.get(nodes[0])?.includes(nodes[0]) ?? false);
+        if (nodes.length === 1 && !hasSelfLoop) {
+            continue;
+        }
+        cycles.push({
+            id: nodes.join('::'),
+            nodes,
+            path: findRepresentativePath(nodes, adjacency),
+        });
+    }
+    cycles.sort(compareCycles);
+    return cycles;
+}
+/**
+ * Classifies cycles as new, existing, or resolved by their deterministic id.
+ */
+function diffCycles(baseCycles, headCycles) {
+    const baseById = new Map();
+    for (const cycle of baseCycles) {
+        if (!baseById.has(cycle.id)) {
+            baseById.set(cycle.id, cycle);
+        }
+    }
+    const headById = new Map();
+    for (const cycle of headCycles) {
+        if (!headById.has(cycle.id)) {
+            headById.set(cycle.id, cycle);
+        }
+    }
+    const newCycles = [];
+    const existingCycles = [];
+    const resolvedCycles = [];
+    for (const [id, cycle] of headById) {
+        if (baseById.has(id)) {
+            existingCycles.push(cycle);
+        }
+        else {
+            newCycles.push(cycle);
+        }
+    }
+    for (const [id, cycle] of baseById) {
+        if (!headById.has(id)) {
+            resolvedCycles.push(cycle);
+        }
+    }
+    newCycles.sort(compareCycles);
+    existingCycles.sort(compareCycles);
+    resolvedCycles.sort(compareCycles);
+    return {
+        newCycles,
+        existingCycles,
+        resolvedCycles,
+    };
+}
+
+
+/***/ }),
+
 /***/ 8907:
 /***/ ((__unused_webpack_module, exports) => {
 
@@ -258141,9 +258386,9 @@ const scanner_1 = __nccwpck_require__(4105);
 const rules_1 = __nccwpck_require__(9244);
 const differ_1 = __nccwpck_require__(8907);
 const mermaid_1 = __nccwpck_require__(3452);
+const cycles_1 = __nccwpck_require__(5764);
 const config_1 = __nccwpck_require__(2973);
-const COMMENT_MARKER = '<!-- driftgraph-report -->';
-const MAX_ANNOTATIONS = 20;
+const report_1 = __nccwpck_require__(665);
 function getErrorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
@@ -258196,30 +258441,6 @@ async function cleanupWorktree(baseDir, tempRoot) {
         });
     }
 }
-function buildCommentBody(mermaidDiagram, violations) {
-    const violationSection = violations.length > 0
-        ? [
-            '',
-            `> **Architecture Violations Detected (${violations.length})**`,
-            '> Please check the highlighted red edges in the diagram and the workflow annotations.',
-            '',
-            ...violations.slice(0, 10).map(violation => `- \`${violation.edge.source}\` -> \`${violation.edge.target}\` (${violation.ruleName})`),
-            ...(violations.length > 10 ? [`- ...and ${violations.length - 10} more.`] : []),
-        ].join('\n')
-        : '> No architecture violations detected.';
-    return `${COMMENT_MARKER}
-## Driftgraph Architecture Report
-
-Here is the visual diff of the architectural changes in this PR:
-
-\`\`\`mermaid
-${mermaidDiagram}
-\`\`\`
-
-${violationSection}
-
-*Generated by [Driftgraph](https://github.com/denislistiadi/driftgraph).*`;
-}
 async function upsertComment(octokit, owner, repo, issueNumber, body) {
     try {
         const comments = await octokit.paginate(octokit.rest.issues.listComments, {
@@ -258228,7 +258449,7 @@ async function upsertComment(octokit, owner, repo, issueNumber, body) {
             issue_number: issueNumber,
             per_page: 100,
         });
-        const existingComment = comments.find(comment => comment.body?.includes(COMMENT_MARKER) ||
+        const existingComment = comments.find(comment => comment.body?.includes(report_1.COMMENT_MARKER) ||
             comment.body?.includes('Driftgraph Architecture Report'));
         if (existingComment) {
             core.info('Updating existing comment...');
@@ -258261,18 +258482,28 @@ async function upsertComment(octokit, owner, repo, issueNumber, body) {
         }
     }
 }
-function annotateViolations(violations) {
-    for (const violation of violations.slice(0, MAX_ANNOTATIONS)) {
-        core.error(`[${violation.ruleName}] ${violation.edge.source} -> ${violation.edge.target}`, {
-            title: 'Driftgraph architecture violation',
-            file: violation.edge.source,
-            startLine: 1,
-            endLine: 1,
-        });
+function emitAnnotationPlan(plan) {
+    for (const annotation of plan.annotations) {
+        const properties = {
+            title: annotation.title,
+            file: annotation.file,
+            startLine: annotation.startLine,
+            endLine: annotation.endLine,
+        };
+        if (annotation.level === 'error') {
+            core.error(annotation.message, properties);
+        }
+        else {
+            core.warning(annotation.message, properties);
+        }
     }
-    if (violations.length > MAX_ANNOTATIONS) {
-        core.warning(`Showing the first ${MAX_ANNOTATIONS} architecture violations as annotations. ` +
-            `${violations.length - MAX_ANNOTATIONS} more are listed in the Driftgraph comment when available.`);
+    for (const notice of plan.notices) {
+        if (notice.level === 'error') {
+            core.error(notice.message);
+        }
+        else {
+            core.warning(notice.message);
+        }
     }
 }
 async function run() {
@@ -258287,6 +258518,15 @@ async function run() {
         const token = core.getInput('github-token', { required: true });
         const rulesFile = core.getInput('rules-file') || '.driftgraph.yml';
         const rulesSource = (0, config_1.parseRulesSource)(core.getInput('rules-source') || 'base');
+        const failOn = (0, config_1.parseFailOn)(core.getInput('fail-on') || 'all');
+        const ratchet = (0, config_1.parseBooleanInput)(core.getInput('ratchet') || 'false', 'ratchet');
+        const detectCyclesEnabled = (0, config_1.parseBooleanInput)(core.getInput('detect-cycles') || 'true', 'detect-cycles');
+        const failOnCycles = (0, config_1.parseFailOnCycles)(core.getInput('fail-on-cycles') || 'none');
+        const ignore = (0, config_1.parseIgnorePatterns)(core.getInput('ignore'));
+        if (!detectCyclesEnabled && failOnCycles !== 'none') {
+            core.warning(`Cycle detection is disabled (detect-cycles: false), so fail-on-cycles "${failOnCycles}" ` +
+                'will not be enforced. Skipping cycle scanning.');
+        }
         const octokit = github.getOctokit(token);
         const pr = context.payload.pull_request;
         if (!pr) {
@@ -258323,23 +258563,67 @@ async function run() {
             ? path.join(headDir, 'tsconfig.json')
             : undefined;
         core.info('Scanning base architecture...');
-        const baseGraph = (0, scanner_1.scanArchitecture)(baseDir, tsconfigBase);
+        const baseGraph = (0, scanner_1.scanArchitecture)(baseDir, tsconfigBase, { ignore });
         core.info('Scanning head architecture...');
-        const headGraph = (0, scanner_1.scanArchitecture)(headDir, tsconfigHead);
+        const headGraph = (0, scanner_1.scanArchitecture)(headDir, tsconfigHead, { ignore });
         core.info('Evaluating architecture rules...');
-        const violations = (0, rules_1.evaluateRules)(headGraph, rules);
+        const baseViolations = (0, rules_1.evaluateRules)(baseGraph, rules);
+        const headViolations = (0, rules_1.evaluateRules)(headGraph, rules);
+        const violationDiff = (0, differ_1.diffViolations)(baseViolations, headViolations);
+        let cycleDiff = {
+            newCycles: [],
+            existingCycles: [],
+            resolvedCycles: [],
+        };
+        if (detectCyclesEnabled) {
+            core.info('Detecting circular dependencies...');
+            cycleDiff = (0, cycles_1.diffCycles)((0, cycles_1.detectCycles)(baseGraph), (0, cycles_1.detectCycles)(headGraph));
+        }
         core.info('Diffing graphs...');
-        const diff = (0, differ_1.diffGraphs)(baseGraph, headGraph, violations);
+        const diff = (0, differ_1.diffGraphs)(baseGraph, headGraph, violationDiff.allHeadViolations);
+        const cycleGroupsForDiagram = failOnCycles === 'all'
+            ? [...cycleDiff.newCycles, ...cycleDiff.existingCycles]
+            : cycleDiff.newCycles;
+        const cycleNodeIds = new Set();
+        for (const cycle of cycleGroupsForDiagram) {
+            for (const nodeId of cycle.nodes) {
+                cycleNodeIds.add(nodeId);
+            }
+        }
         core.info('Generating Mermaid.js diagram...');
-        const mermaidDiagram = (0, mermaid_1.generateMermaid)(diff);
-        const commentBody = buildCommentBody(mermaidDiagram, violations);
+        const mermaidReport = (0, mermaid_1.generateMermaidReport)(diff, { cycleNodeIds });
+        const commentBody = (0, report_1.buildCommentBody)({
+            mermaidReport,
+            violationDiff,
+            cycleDiff,
+            detectCycles: detectCyclesEnabled,
+        });
         const { owner, repo } = context.repo;
         const issueNumber = pr.number;
         core.info('Updating PR comment...');
         await upsertComment(octokit, owner, repo, issueNumber, commentBody);
-        annotateViolations(violations);
-        if (violations.length > 0) {
-            core.setFailed(`Architecture rules violated! ${violations.length} forbidden dependencies found.`);
+        const annotationPlan = (0, report_1.buildAnnotationPlan)({
+            failOn,
+            detectCycles: detectCyclesEnabled,
+            failOnCycles,
+            violationDiff,
+            cycleDiff,
+            maxAnnotations: report_1.MAX_ANNOTATIONS,
+        });
+        emitAnnotationPlan(annotationPlan);
+        const gateDecision = (0, report_1.evaluateGateDecision)({
+            failOn,
+            ratchet,
+            failOnCycles,
+            detectCycles: detectCyclesEnabled,
+            baseViolationCount: baseViolations.length,
+            newViolationCount: violationDiff.newViolations.length,
+            existingViolationCount: violationDiff.existingViolations.length,
+            newCycleCount: cycleDiff.newCycles.length,
+            existingCycleCount: cycleDiff.existingCycles.length,
+        });
+        if (gateDecision.shouldFail) {
+            core.setFailed(gateDecision.reasons.join(' '));
         }
     }
     catch (error) {
@@ -258554,6 +258838,220 @@ function generateMermaidReport(graph, options = {}) {
 }
 function generateMermaid(graph, maxNodes = 100) {
     return generateMermaidReport(graph, { maxNodes }).diagram;
+}
+
+
+/***/ }),
+
+/***/ 665:
+/***/ ((__unused_webpack_module, exports) => {
+
+"use strict";
+
+Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.MAX_SECTION_ITEMS = exports.MAX_ANNOTATIONS = exports.COMMENT_MARKER = void 0;
+exports.evaluateGateDecision = evaluateGateDecision;
+exports.buildCommentBody = buildCommentBody;
+exports.buildAnnotationPlan = buildAnnotationPlan;
+exports.COMMENT_MARKER = '<!-- driftgraph-report -->';
+exports.MAX_ANNOTATIONS = 20;
+exports.MAX_SECTION_ITEMS = 20;
+/**
+ * Evaluates all gating conditions and returns a deterministic failure decision.
+ */
+function evaluateGateDecision(input) {
+    const reasons = [];
+    const totalHeadViolations = input.newViolationCount + input.existingViolationCount;
+    const totalCycles = input.newCycleCount + input.existingCycleCount;
+    if (input.failOn === 'all' && totalHeadViolations > 0) {
+        reasons.push(`fail-on "all": ${totalHeadViolations} architecture violation(s) found.`);
+    }
+    if (input.failOn === 'new' && input.newViolationCount > 0) {
+        reasons.push(`fail-on "new": ${input.newViolationCount} new architecture violation(s) found.`);
+    }
+    if (input.ratchet && totalHeadViolations > input.baseViolationCount) {
+        reasons.push(`ratchet: architecture violations increased from ${input.baseViolationCount} to ${totalHeadViolations}.`);
+    }
+    if (input.detectCycles && input.failOnCycles === 'all' && totalCycles > 0) {
+        reasons.push(`fail-on-cycles "all": ${totalCycles} circular dependency cycle(s) found.`);
+    }
+    if (input.detectCycles && input.failOnCycles === 'new' && input.newCycleCount > 0) {
+        reasons.push(`fail-on-cycles "new": ${input.newCycleCount} new circular dependency cycle(s) found.`);
+    }
+    return {
+        shouldFail: reasons.length > 0,
+        reasons,
+    };
+}
+function normalizeLimit(value) {
+    if (!Number.isFinite(value)) {
+        return exports.MAX_SECTION_ITEMS;
+    }
+    return Math.max(0, Math.floor(value));
+}
+function formatViolation(violation) {
+    const line = violation.edge.loc?.line;
+    const location = line !== undefined ? `${violation.edge.source}:${line}` : violation.edge.source;
+    return `- \`${location}\` -> \`${violation.edge.target}\` (${violation.ruleName})`;
+}
+function formatCycle(cycle) {
+    return `- \`${cycle.path.join(' -> ')}\``;
+}
+function capItems(lines, limit) {
+    const capped = lines.slice(0, limit);
+    if (lines.length > limit) {
+        capped.push(`- ...and ${lines.length - limit} more`);
+    }
+    return capped;
+}
+function renderDetails(summary, bodyLines) {
+    return [
+        '<details>',
+        `<summary>${summary}</summary>`,
+        '',
+        ...bodyLines,
+        '',
+        '</details>',
+    ].join('\n');
+}
+/**
+ * Builds the pull request comment Markdown, including summary table,
+ * violations, cycle listings, and the Mermaid diagram.
+ */
+function buildCommentBody(input) {
+    const { mermaidReport, violationDiff, cycleDiff, detectCycles } = input;
+    const limit = normalizeLimit(input.maxItemsPerSection ?? exports.MAX_SECTION_ITEMS);
+    const newViolations = violationDiff.newViolations;
+    const existingViolations = violationDiff.existingViolations;
+    const resolvedViolations = violationDiff.resolvedViolations;
+    const newCycles = detectCycles ? cycleDiff.newCycles : [];
+    const existingCycles = detectCycles ? cycleDiff.existingCycles : [];
+    const summaryTable = [
+        '| New Violations | Existing Violations | Resolved Violations | New Cycles |',
+        '| --- | --- | --- | --- |',
+        `| ${newViolations.length} | ${existingViolations.length} | ${resolvedViolations.length} | ${detectCycles ? String(newCycles.length) : 'Disabled'} |`,
+    ].join('\n');
+    const sections = [];
+    const newViolationLines = newViolations.map(formatViolation);
+    sections.push([
+        `### New Violations (${newViolations.length})`,
+        '',
+        ...(newViolationLines.length > 0
+            ? capItems(newViolationLines, limit)
+            : ['_No new architecture violations detected._']),
+    ].join('\n'));
+    if (existingViolations.length > 0) {
+        sections.push(renderDetails(`Existing Violations (${existingViolations.length})`, capItems(existingViolations.map(formatViolation), limit)));
+    }
+    if (detectCycles) {
+        const newCycleLines = newCycles.map(formatCycle);
+        sections.push([
+            `### New Circular Dependencies (${newCycles.length})`,
+            '',
+            ...(newCycleLines.length > 0
+                ? capItems(newCycleLines, limit)
+                : ['_No new circular dependencies detected._']),
+        ].join('\n'));
+        if (existingCycles.length > 0) {
+            sections.push(renderDetails(`Existing Circular Dependencies (${existingCycles.length})`, capItems(existingCycles.map(formatCycle), limit)));
+        }
+    }
+    const lines = [
+        exports.COMMENT_MARKER,
+        '## Driftgraph Architecture Report',
+        '',
+        'Here is the visual diff of the architectural changes in this PR:',
+        '',
+        '```mermaid',
+        mermaidReport.diagram,
+        '```',
+    ];
+    if (mermaidReport.truncated) {
+        lines.push('', `> Showing ${mermaidReport.renderedNodes} of ${mermaidReport.totalActiveNodes} affected files (prioritizing violations).`);
+    }
+    lines.push('', summaryTable, '', sections.join('\n\n'), '', '*Generated by [Driftgraph](https://github.com/denislistiadi/driftgraph).*');
+    return lines.join('\n');
+}
+function toViolationAnnotation(violation, level) {
+    const line = violation.edge.loc?.line ?? 1;
+    return {
+        level,
+        message: `[${violation.ruleName}] ${violation.edge.source} -> ${violation.edge.target}`,
+        title: 'Driftgraph architecture violation',
+        file: violation.edge.source,
+        startLine: line,
+        endLine: line,
+    };
+}
+function toCycleAnnotation(cycle) {
+    const pathText = cycle.path.join(' -> ');
+    const file = cycle.path[0] ?? cycle.nodes[0] ?? '';
+    return {
+        level: 'error',
+        message: `Circular dependency detected: ${pathText}`,
+        title: 'Driftgraph circular dependency',
+        file,
+        startLine: 1,
+        endLine: 1,
+    };
+}
+/**
+ * Produces line-accurate workflow annotations and summary notices while
+ * respecting the annotation cap and the configured failure thresholds.
+ */
+function buildAnnotationPlan(input) {
+    const { failOn, violationDiff } = input;
+    const maxAnnotations = normalizeLimit(input.maxAnnotations ?? exports.MAX_ANNOTATIONS);
+    const notices = [];
+    const candidates = [];
+    if (failOn === 'all') {
+        const ordered = [...violationDiff.newViolations, ...violationDiff.existingViolations];
+        for (const violation of ordered) {
+            candidates.push(toViolationAnnotation(violation, 'error'));
+        }
+    }
+    else if (failOn === 'new') {
+        for (const violation of violationDiff.newViolations) {
+            candidates.push(toViolationAnnotation(violation, 'error'));
+        }
+        if (violationDiff.existingViolations.length > 0) {
+            notices.push({
+                level: 'warning',
+                message: `${violationDiff.existingViolations.length} existing architecture violation(s) ` +
+                    'were not annotated because fail-on is set to "new". See the Driftgraph comment for details.',
+            });
+        }
+    }
+    else {
+        const ordered = [...violationDiff.newViolations, ...violationDiff.existingViolations];
+        for (const violation of ordered) {
+            candidates.push(toViolationAnnotation(violation, 'warning'));
+        }
+    }
+    const violationCandidateCount = candidates.length;
+    if (input.detectCycles && input.failOnCycles !== 'none') {
+        const failingCycles = input.failOnCycles === 'all'
+            ? [...input.cycleDiff.newCycles, ...input.cycleDiff.existingCycles]
+            : input.cycleDiff.newCycles;
+        for (const cycle of failingCycles) {
+            candidates.push(toCycleAnnotation(cycle));
+        }
+    }
+    const annotations = candidates.slice(0, maxAnnotations);
+    const omitted = candidates.length - annotations.length;
+    if (omitted > 0) {
+        const hasCycleCandidates = candidates.length > violationCandidateCount;
+        notices.push({
+            level: 'warning',
+            message: hasCycleCandidates
+                ? `Showing the first ${maxAnnotations} annotations (architecture violations and circular dependencies). ${omitted} more are listed in the Driftgraph comment when available.`
+                : `Showing the first ${maxAnnotations} architecture violations as annotations. ${omitted} more are listed in the Driftgraph comment when available.`,
+        });
+    }
+    return {
+        annotations,
+        notices,
+    };
 }
 
 

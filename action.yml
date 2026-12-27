@@ -16,6 +16,26 @@ inputs:
     description: 'Read architecture rules from the base branch (recommended) or the PR head.'
     required: false
     default: 'base'
+  fail-on:
+    description: 'When to fail the check for architecture violations: all, new, or none.'
+    required: false
+    default: 'all'
+  ratchet:
+    description: 'Fail when the total architecture violation count increases compared to the base branch.'
+    required: false
+    default: 'false'
+  detect-cycles:
+    description: 'Detect and report circular dependencies.'
+    required: false
+    default: 'true'
+  fail-on-cycles:
+    description: 'When to fail the check for circular dependencies: none, new, or all.'
+    required: false
+    default: 'none'
+  ignore:
+    description: 'Comma or newline-separated glob patterns to ignore in addition to built-in defaults.'
+    required: false
+    default: ''
 runs:
   using: 'node24'
   main: 'dist/index.js'
