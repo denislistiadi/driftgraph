@@ -258358,83 +258358,202 @@ void run();
 /***/ }),
 
 /***/ 3452:
-/***/ ((__unused_webpack_module, exports) => {
+/***/ (function(__unused_webpack_module, exports, __nccwpck_require__) {
 
 "use strict";
 
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.generateMermaidReport = generateMermaidReport;
 exports.generateMermaid = generateMermaid;
-function sanitizeId(id) {
-    return id.replace(/[^a-zA-Z0-9_]/g, '_');
+const crypto = __importStar(__nccwpck_require__(7598));
+function nodeId(filePath) {
+    const hash = crypto.createHash('sha256').update(filePath).digest('hex').slice(0, 10);
+    return `n_${hash}`;
 }
-function generateMermaid(graph, maxNodes = 100) {
+function escapeLabel(label) {
+    return label
+        .replace(/\r?\n/g, ' ')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/#/g, '&#35;')
+        .replace(/\|/g, '&#124;');
+}
+function compareStrings(a, b) {
+    if (a < b) {
+        return -1;
+    }
+    if (a > b) {
+        return 1;
+    }
+    return 0;
+}
+function compareEdges(a, b) {
+    return compareStrings(a.source, b.source) || compareStrings(a.target, b.target);
+}
+function generateMermaidReport(graph, options = {}) {
+    const maxNodes = Math.max(0, Math.floor(options.maxNodes ?? 100));
     const lines = [];
     lines.push('graph TD');
     lines.push('    classDef added fill:#e6ffed,stroke:#2ea043,stroke-width:2px,color:#000;');
     lines.push('    classDef removed fill:#ffebe9,stroke:#cf222e,stroke-width:2px,stroke-dasharray: 5 5,color:#000;');
     lines.push('    classDef unchanged fill:#f6f8fa,stroke:#d0d7de,color:#000;');
     lines.push('    classDef violation fill:#ffebe9,stroke:#cf222e,stroke-width:4px,color:#cf222e;');
+    const graphNodeIds = new Set();
     const activeNodeIds = new Set();
+    const tier1NodeIds = new Set();
+    const tier2NodeIds = new Set();
+    const tier3NodeIds = new Set();
+    const violationSourceIds = new Set();
+    for (const node of graph.nodes) {
+        graphNodeIds.add(node.id);
+        if (node.status !== 'unchanged') {
+            activeNodeIds.add(node.id);
+            tier3NodeIds.add(node.id);
+        }
+    }
     for (const edge of graph.edges) {
         if (edge.status !== 'unchanged' || edge.isViolation) {
             activeNodeIds.add(edge.source);
             activeNodeIds.add(edge.target);
         }
-    }
-    for (const node of graph.nodes) {
-        if (node.status !== 'unchanged') {
-            activeNodeIds.add(node.id);
-        }
-    }
-    if (activeNodeIds.size === 0 && graph.nodes.length > 0) {
-        lines.push('    no_change["No architectural changes detected"]:::unchanged');
-        return lines.join('\n');
-    }
-    let nodesToRender = graph.nodes.filter(n => activeNodeIds.has(n.id));
-    // Truncate if too large to avoid GitHub comment limits
-    if (nodesToRender.length > maxNodes) {
-        nodesToRender = nodesToRender.slice(0, maxNodes);
-        lines.push(`    %% WARNING: Diagram truncated from ${activeNodeIds.size} to ${maxNodes} nodes`);
-    }
-    const renderedNodeIds = new Set(nodesToRender.map(n => n.id));
-    for (const node of nodesToRender) {
-        const sId = sanitizeId(node.id);
-        const label = node.id; // use the path as label
-        const className = node.status;
-        lines.push(`    ${sId}["${label}"]:::${className}`);
-    }
-    let linkIndex = 0;
-    const linkStyles = [];
-    for (const edge of graph.edges) {
-        if (renderedNodeIds.has(edge.source) && renderedNodeIds.has(edge.target)) {
-            const src = sanitizeId(edge.source);
-            const tgt = sanitizeId(edge.target);
-            let arrow = '-->';
-            if (edge.status === 'removed') {
-                arrow = '-.->';
-            }
-            let edgeLabel = '';
-            if (edge.isViolation && edge.violatedRules) {
-                edgeLabel = `|"${edge.violatedRules.join(', ')}"|`;
-            }
-            lines.push(`    ${src} ${arrow}${edgeLabel} ${tgt}`);
-            if (edge.isViolation) {
-                linkStyles.push(`    linkStyle ${linkIndex} stroke:#cf222e,stroke-width:3px,color:#cf222e`);
-            }
-            else if (edge.status === 'added') {
-                linkStyles.push(`    linkStyle ${linkIndex} stroke:#2ea043,stroke-width:2px`);
-            }
-            else if (edge.status === 'removed') {
-                linkStyles.push(`    linkStyle ${linkIndex} stroke:#cf222e,stroke-width:2px,stroke-dasharray: 5 5`);
+        if (edge.isViolation) {
+            violationSourceIds.add(edge.source);
+            if (edge.violationLifecycle !== 'existing') {
+                tier1NodeIds.add(edge.source);
+                tier1NodeIds.add(edge.target);
             }
             else {
-                linkStyles.push(`    linkStyle ${linkIndex} stroke:#d0d7de`);
+                tier2NodeIds.add(edge.source);
+                tier2NodeIds.add(edge.target);
             }
-            linkIndex++;
+        }
+        if (edge.status !== 'unchanged') {
+            tier3NodeIds.add(edge.source);
+            tier3NodeIds.add(edge.target);
         }
     }
+    for (const cycleNodeId of options.cycleNodeIds ?? []) {
+        if (graphNodeIds.has(cycleNodeId)) {
+            activeNodeIds.add(cycleNodeId);
+            tier2NodeIds.add(cycleNodeId);
+        }
+    }
+    if (activeNodeIds.size === 0) {
+        if (graph.nodes.length > 0) {
+            lines.push('    no_change["No architectural changes detected"]:::unchanged');
+        }
+        return {
+            diagram: lines.join('\n'),
+            truncated: false,
+            totalActiveNodes: 0,
+            renderedNodes: 0,
+        };
+    }
+    const activeNodes = graph.nodes.filter(node => activeNodeIds.has(node.id));
+    const totalActiveNodes = activeNodes.length;
+    const truncated = totalActiveNodes > maxNodes;
+    const getTier = (id) => {
+        if (tier1NodeIds.has(id)) {
+            return 1;
+        }
+        if (tier2NodeIds.has(id)) {
+            return 2;
+        }
+        if (tier3NodeIds.has(id)) {
+            return 3;
+        }
+        return 4;
+    };
+    const rankedNodes = activeNodes
+        .map(node => ({ node, tier: getTier(node.id) }))
+        .sort((a, b) => a.tier - b.tier || compareStrings(a.node.id, b.node.id));
+    const nodesToRender = truncated ? rankedNodes.slice(0, maxNodes) : rankedNodes;
+    if (truncated) {
+        lines.push(`    %% WARNING: Diagram truncated from ${totalActiveNodes} to ${maxNodes} nodes`);
+    }
+    const renderedNodeIds = new Set(nodesToRender.map(entry => entry.node.id));
+    for (const { node } of nodesToRender) {
+        const id = nodeId(node.id);
+        const label = escapeLabel(node.id);
+        const className = violationSourceIds.has(node.id) ? 'violation' : node.status;
+        lines.push(`    ${id}["${label}"]:::${className}`);
+    }
+    const renderedEdges = graph.edges
+        .filter(edge => renderedNodeIds.has(edge.source) && renderedNodeIds.has(edge.target))
+        .sort(compareEdges);
+    let linkIndex = 0;
+    const linkStyles = [];
+    for (const edge of renderedEdges) {
+        const src = nodeId(edge.source);
+        const tgt = nodeId(edge.target);
+        let arrow = '-->';
+        if (edge.status === 'removed') {
+            arrow = '-.->';
+        }
+        let edgeLabel = '';
+        if (edge.isViolation && edge.violatedRules && edge.violatedRules.length > 0) {
+            edgeLabel = `|"${escapeLabel(edge.violatedRules.join(', '))}"|`;
+        }
+        lines.push(`    ${src} ${arrow}${edgeLabel} ${tgt}`);
+        if (edge.isViolation) {
+            linkStyles.push(`    linkStyle ${linkIndex} stroke:#cf222e,stroke-width:3px,color:#cf222e`);
+        }
+        else if (edge.status === 'added') {
+            linkStyles.push(`    linkStyle ${linkIndex} stroke:#2ea043,stroke-width:2px`);
+        }
+        else if (edge.status === 'removed') {
+            linkStyles.push(`    linkStyle ${linkIndex} stroke:#cf222e,stroke-width:2px,stroke-dasharray: 5 5`);
+        }
+        else {
+            linkStyles.push(`    linkStyle ${linkIndex} stroke:#d0d7de`);
+        }
+        linkIndex += 1;
+    }
     lines.push(...linkStyles);
-    return lines.join('\n');
+    return {
+        diagram: lines.join('\n'),
+        truncated,
+        totalActiveNodes,
+        renderedNodes: nodesToRender.length,
+    };
+}
+function generateMermaid(graph, maxNodes = 100) {
+    return generateMermaidReport(graph, { maxNodes }).diagram;
 }
 
 
